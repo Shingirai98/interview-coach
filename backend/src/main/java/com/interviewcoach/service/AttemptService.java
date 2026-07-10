@@ -41,10 +41,7 @@ public class AttemptService {
         attempt.setExercise(exercise);
         attempt.setUserId(currentUser.currentUser().getId());
         attempt.setAnswerText(answerText);
-        attempt = attempts.save(attempt);
-        attempts.flush(); // populate DB-generated created_at
-
-        return toDto(attempts.findById(attempt.getId()).orElseThrow());
+        return toDto(attempts.save(attempt));
     }
 
     @Transactional(readOnly = true)

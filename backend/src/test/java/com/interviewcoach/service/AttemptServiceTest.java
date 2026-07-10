@@ -78,14 +78,6 @@ class AttemptServiceTest {
             setId(saved, 42L);
             return saved;
         });
-        when(attempts.findById(42L)).thenAnswer(inv -> {
-            Attempt reloaded = new Attempt();
-            setId(reloaded, 42L);
-            reloaded.setExercise(exercise);
-            reloaded.setUserId(1L);
-            reloaded.setAnswerText("my answer");
-            return Optional.of(reloaded);
-        });
         when(feedbacks.findByAttemptId(42L)).thenReturn(Optional.empty());
 
         AttemptDto dto = service.submitAttempt(7L, "my answer");

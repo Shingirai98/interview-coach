@@ -99,7 +99,6 @@ class FeedbackServiceTest {
             lastSaved = saved;
             return saved;
         });
-        when(feedbacks.findById(9L)).thenAnswer(inv -> Optional.of(lastSaved));
     }
 
     @Test

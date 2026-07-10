@@ -113,12 +113,10 @@ public class FeedbackService {
         feedback.setRawModelOutput(raw);
         feedback.setModelId(coachProperties.modelId());
         feedback = feedbacks.save(feedback);
-        feedbacks.flush(); // populate DB-generated created_at
 
         updateBestScore(attempt, feedback.getScore());
 
-        return mapper.toDto(feedbacks.findById(feedback.getId()).orElseThrow(),
-                exercise.getRubricJson());
+        return mapper.toDto(feedback, exercise.getRubricJson());
     }
 
     private void updateBestScore(Attempt attempt, short score) {
