@@ -1,0 +1,17 @@
+# env / secrets
+.env
+
+# backend
+backend/build/
+backend/.gradle/
+
+# frontend
+frontend/node_modules/
+frontend/.next/
+frontend/next-env.d.ts
+frontend/test-results/
+frontend/playwright-report/
+
+# misc
+.DS_Store
+*.log
