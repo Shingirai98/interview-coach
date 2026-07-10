@@ -59,6 +59,36 @@ export interface LessonDetail {
   exercises: Exercise[];
 }
 
+export interface FeedbackDimension {
+  key: string;
+  label: string;
+  weight: number | null;
+  score: number;
+  strengths: string | null;
+  gaps: string | null;
+  nextAction: string | null;
+}
+
+export interface Feedback {
+  overallScore: number;
+  summary: string | null;
+  dimensions: FeedbackDimension[];
+  strongestMoment: string | null;
+  oneThingToFixFirst: string | null;
+  parseFailed: boolean;
+  modelId: string;
+  createdAt: string;
+}
+
+export interface Attempt {
+  id: number;
+  exerciseId: number;
+  lessonSlug: string;
+  answerText: string;
+  createdAt: string;
+  feedback: Feedback | null;
+}
+
 export interface ProgressEntry {
   lessonSlug: string;
   lessonTitle: string;

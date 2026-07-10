@@ -42,6 +42,25 @@ test.describe("lesson stepper (definition of done)", () => {
     await expect(page.getByText(/Design the real-time hotel availability/)).toBeVisible();
     await expect(page.getByTestId("practice-answer")).toBeVisible();
     await expect(page.getByText("SLIs/SLOs, monitoring, alerting")).toBeVisible();
+    // submit stays disabled until an answer is typed
+    await expect(page.getByTestId("practice-submit")).toBeDisabled();
+  });
+
+  test("practice submit flow reaches the coach and surfaces the outcome", async ({ page }) => {
+    await page.goto(LESSON_2);
+    await page.getByTestId("tab-practice").click();
+    await page
+      .getByTestId("practice-answer")
+      .fill("Clarify scale first: 50k reads/s, 500 writes/s. Baseline 3-tier, then Redis cache-aside, event-driven invalidation via a durable broker, shard by hotel id, checkout reads primary. SLIs: P95 < 100ms, hit rate > 95%.");
+    await page.getByTestId("practice-submit").click();
+
+    // Without ANTHROPIC_API_KEY the backend answers 503 problem+json and the
+    // UI shows the error banner; with a key, the feedback panel renders.
+    // Either way the attempt was persisted and the flow completed.
+    const outcome = page
+      .getByTestId("feedback-panel")
+      .or(page.getByTestId("feedback-error"));
+    await expect(outcome.first()).toBeVisible({ timeout: 45_000 });
   });
 
   test("lesson 1 renders fully", async ({ page }) => {

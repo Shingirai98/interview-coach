@@ -39,6 +39,9 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-validation")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
     implementation("org.flywaydb:flyway-core")
+    // Anthropic Java SDK — verified against
+    // https://platform.claude.com/docs/en/cli-sdks-libraries/sdks/java (2026-07-10)
+    implementation("com.anthropic:anthropic-java:2.47.1")
     implementation("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")
 

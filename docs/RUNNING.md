@@ -52,10 +52,18 @@ curl localhost:8080/api/lessons/hotel-availability-pricing
 
 ## Environment variables
 
-Copy `.env.example` → `.env` (never committed). Only needed from M2 onward:
+Copy `.env.example` → `.env` (never committed):
 
-- `ANTHROPIC_API_KEY` — for the AI coach (M2+)
+- `ANTHROPIC_API_KEY` — required for AI feedback on practice answers. Without it
+  the app runs fine, but "Submit for feedback" returns a clear 503 error banner.
+  For `make dev`, export it in your shell (or `set -a; . ./.env; set +a` first).
 - `COACH_MODEL_ID` — model for the coach; maps to Spring property `coach.model-id`
+
+Optional: one live AI round-trip test exists behind an env flag:
+
+```sh
+ANTHROPIC_LIVE_TEST=true ANTHROPIC_API_KEY=sk-... make test
+```
 
 The backend also honours `DB_URL`, `DB_USER`, `DB_PASSWORD`, `SEED_ENABLED`
 (see `backend/src/main/resources/application.yml` for defaults).

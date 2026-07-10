@@ -4,6 +4,10 @@ Tracking against the milestones in [interview-coach-spec.md](../interview-coach-
 Interview date: **Wednesday, July 15, 2026** — Lessons 1–3 and the AI feedback loop are the
 pre-interview priority.
 
+> **Pre-interview MVP definition of done (spec §12) is met as of M2:** open Lesson 2,
+> click through the visual model answer, submit a practice answer, receive structured
+> AI feedback with per-dimension scores (requires `ANTHROPIC_API_KEY` in `.env`).
+
 ## ✅ M1 — Scaffold, schema, Lessons 1–2, Mermaid stepper (DONE, 2026-07-10)
 
 **Backend**
@@ -40,17 +44,21 @@ pre-interview priority.
 - Practice submit button is a stub (by design — M2)
 - Coach nav item is a disabled placeholder (M3)
 
-## 🔜 M2 — Attempts + AI feedback (NEXT)
+## ✅ M2 — Attempts + AI feedback (DONE, 2026-07-10)
 
-- [ ] **Verify Anthropic Java SDK details against https://docs.claude.com/en/api/overview before coding** (SDK artifact name, client class, current model IDs — do not trust memory)
-- [ ] `POST /api/exercises/{id}/attempts` — persist answer text
-- [ ] `POST /api/attempts/{id}/feedback` — build prompt (lesson context + exercise + rubric + answer), request JSON-only output, strip fences defensively
-- [ ] JSON-schema validation of model output; retry once with corrective message; fallback to raw text + score 0 + flag (§6.1)
-- [ ] `GET /api/attempts/{id}` — attempt + feedback
-- [ ] Update `progress_snapshot.best_score` from feedback scores
-- [ ] Feedback UI: per-dimension horizontal score bars, strengths/gaps, "one thing to fix first" highlighted; enable the submit button
-- [ ] Timeout 60s, 1 retry on 5xx/429 with backoff, `max_tokens` caps from `coach.*` config, never log prompts/keys
-- [ ] Tests: prompt-builder unit tests, mocked Anthropic client, JSON-schema contract test, one opt-in live test behind env flag (§11)
+- [x] Anthropic Java SDK verified against live docs before coding: `com.anthropic:anthropic-java:2.47.1`, `AnthropicOkHttpClient`, string model IDs
+- [x] `POST /api/exercises/{id}/attempts` — persists answer text (validated, 201)
+- [x] `POST /api/attempts/{id}/feedback` — §6.1 prompt (lesson context + exercise + rubric + answer), JSON-only output, fences stripped defensively; **idempotent per attempt**
+- [x] Output validation (scores 0-100, one entry per rubric key); one corrective retry; flagged zero-score fallback with raw output stored (§6.1)
+- [x] `GET /api/attempts/{id}` — attempt + feedback (rubric labels/weights joined in)
+- [x] `progress_snapshot.best_score` updated (keeps the higher score)
+- [x] Feedback UI: overall score, per-dimension horizontal bars (tone-colored, weight labels), strengths/gaps/next-action, "fix this first" highlighted, strongest-moment quote; submit enabled with scoring spinner
+- [x] §6.3 guards: 60s timeout, 1 retry (SDK-native, 429/5xx), `max_tokens` from `coach.max-feedback-tokens`, key never logged; 503/502 problem+json when unconfigured/failing
+- [x] Tests: prompt-builder + parser unit tests, FeedbackService with mocked client (retry/fallback/idempotency/best-score), Testcontainers flow test with mocked model, opt-in live test (`ANTHROPIC_LIVE_TEST=true`), Playwright submit-flow smoke (passes with or without a key)
+
+**Known gaps / notes**
+- The corrective retry re-sends the original prompt + bad output in one user turn (single-turn client abstraction) rather than a true multi-turn conversation
+- Feedback is one-shot per attempt; retrying means submitting a new attempt (by design — attempts are the history)
 
 ## 🔜 M3 — Coach chat, dashboard polish, Lessons 3–6
 

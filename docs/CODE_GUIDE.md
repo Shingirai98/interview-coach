@@ -30,8 +30,9 @@ Package root: `com.interviewcoach`. Standard layering — controller → service
 
 | Package | What's there | Look here when… |
 |---|---|---|
-| `web/` | `ModuleController`, `LessonController`, `ProgressController`, `GlobalExceptionHandler`, `NotFoundException` | adding/changing endpoints; error shapes (RFC-7807 comes from `ResponseEntityExceptionHandler` + `spring.mvc.problemdetails.enabled=true`) |
-| `service/` | `LessonService`, `ModuleService`, `ProgressService`, `CurrentUserService` | business logic, entity→DTO mapping, the single-user rule |
+| `web/` | `ModuleController`, `LessonController`, `ProgressController`, `AttemptController`, `GlobalExceptionHandler`, `NotFoundException` | adding/changing endpoints; error shapes (RFC-7807 comes from `ResponseEntityExceptionHandler` + `spring.mvc.problemdetails.enabled=true`; coach errors map to 503/502) |
+| `service/` | `LessonService`, `ModuleService`, `ProgressService`, `AttemptService`, `FeedbackService`, `FeedbackMapper`, `CurrentUserService` | business logic, entity→DTO mapping, the single-user rule; `FeedbackService` owns the call→parse→retry→fallback loop and best-score updates |
+| `coach/` | `CoachModelClient` (interface), `AnthropicCoachModelClient` (SDK impl), `PromptBuilder`, `FeedbackParser`, coach exceptions | anything AI: prompts, model config, output validation. Tests mock `CoachModelClient`, never the SDK |
 | `repo/` | Spring Data JPA repositories | queries — all derived methods, no JPQL yet |
 | `domain/` | JPA entities; `ModuleEntity` (table `module`), `ProgressSnapshot` has a composite `@IdClass` key | schema mapping; `Exercise.rubricJson` is a JSONB column mapped as String via `@JdbcTypeCode(SqlTypes.JSON)` |
 | `dto/` | Java records only — never entities over the wire | changing API response shapes (`ExerciseDto.rubric` is a parsed `JsonNode`, not a string) |
@@ -68,6 +69,10 @@ App Router. Server components fetch; a handful of client components own interact
 | `components/ModelAnswerStepper.tsx` | client; **the core §4 experience** — step state, keyboard arrows, dots, pan/zoom viewport | stepper UX |
 | `components/MermaidDiagram.tsx` | client; lazy-loads mermaid once, `render()` per diagram, error fallback. `natural` prop = render at intrinsic size (used in the stepper viewport); default = fit width (Learn tab) | diagram rendering/theming (mermaid theme vars are initialized here) |
 | `components/ProgressActions.tsx` | client; auto-marks IN_PROGRESS on open, complete toggle (PUT via `/api` rewrite) | progress UX |
+| `components/PracticeExercise.tsx` | client; the M2 submit flow: textarea → attempt → feedback with spinner phases and error banner | practice UX |
+| `components/FeedbackPanel.tsx` | presentational; overall score, per-dimension bars, "fix this first" | feedback rendering |
+| `lib/coach.ts` | client-side POSTs for attempts/feedback; surfaces problem+json `detail` as `Error` | M2/M3 client calls |
+| `lib/feedback.ts` | pure score-tone/bar helpers — unit-tested | feedback display logic |
 | `components/` (rest) | `Markdown` (react-markdown+gfm), `Badges`, `ProgressRing` | small presentational bits |
 | `lib/api.ts` | typed fetchers, server-side, `BACKEND_URL` env (`cache: "no-store"`) | data fetching; M2 endpoints get added here |
 | `lib/types.ts` | TS mirrors of the backend DTOs — **keep in sync with `dto/` records** | any API shape change |
@@ -82,10 +87,11 @@ config anywhere.
 
 | Suite | Location | Runs with | Covers |
 |---|---|---|---|
-| Backend unit | `backend/src/test/java/**` (except `*IntegrationTest*`) | `make test` | seed parsing, rubric validation, LessonService mapping/404 |
-| Backend integration | `ApiIntegrationTest` | `make test-integration` | real-Postgres API behavior: ordering, detail counts, ETag 304, problem+json, progress upsert, seed idempotency |
-| Frontend unit | `frontend/tests/` | `make test` | `lib/progress.ts` |
-| E2E smoke | `frontend/e2e/stepper.spec.ts` | `make test-e2e` (stack must be up) | the M1 definition of done: open Lesson 2, click through all 8 stepper steps, practice tab renders |
+| Backend unit | `backend/src/test/java/**` (except `*IntegrationTest*`) | `make test` | seed parsing, rubric validation, LessonService, AttemptService, FeedbackService (mocked model client), prompt builder, feedback parser |
+| Backend integration | `ApiIntegrationTest`, `AttemptFlowIntegrationTest` | `make test-integration` | real-Postgres API behavior incl. the full attempt→feedback flow with a mocked model client |
+| Live AI smoke | `CoachLiveTest` | `ANTHROPIC_LIVE_TEST=true ANTHROPIC_API_KEY=… ./gradlew test` | one real API round-trip that must parse (opt-in, skipped otherwise) |
+| Frontend unit | `frontend/tests/` | `make test` | `lib/progress.ts`, `lib/feedback.ts` |
+| E2E smoke | `frontend/e2e/stepper.spec.ts` | `make test-e2e` (stack must be up) | M1 definition of done (stepper click-through) + M2 practice submit flow (works with or without an API key) |
 
 ## Where to find information
 
@@ -98,7 +104,8 @@ config anywhere.
 | API response shapes | `backend/src/main/java/com/interviewcoach/dto/` (mirrored in `frontend/lib/types.ts`) |
 | Lesson content | `backend/src/main/resources/seed/` |
 | Design tokens / theming | `frontend/app/globals.css` (`@theme` block) |
-| AI coach config (M2) | `CoachProperties` + `coach.*` in `application.yml`; **verify SDK/model IDs against https://docs.claude.com/en/api/overview before writing M2 code** |
+| AI coach config | `CoachProperties` + `coach.*` in `application.yml`; SDK usage lives in `coach/AnthropicCoachModelClient` (anthropic-java 2.47.1, verified 2026-07-10 against platform.claude.com — re-verify before M3's streaming chat) |
+| Feedback JSON contract | spec §6.1; enforced by `coach/FeedbackParser`, stored in `coach_feedback.feedback_json` |
 | Env vars | `.env.example` + `application.yml` defaults |
 
 ## Conventions to keep
