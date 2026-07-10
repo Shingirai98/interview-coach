@@ -1,0 +1,291 @@
+{
+  "module": "SYSTEM_DESIGN",
+  "slug": "foundations",
+  "title": "Foundations: How to Answer a System Design Question",
+  "ordinal": 1,
+  "difficulty": 1,
+  "summary": "The 5-step method for any system design interview: clarify, baseline, find the bottleneck, evolve, operate. Learn why you drive the conversation, and practice on a URL shortener.",
+  "concepts": [
+    {
+      "ordinal": 1,
+      "title": "What the interviewer is actually scoring",
+      "bodyMd": [
+        "A system design interview is not a quiz about technologies. The interviewer is scoring a *process*: can you take a vague, over-broad prompt and turn it into a working, evolvable architecture — while narrating your reasoning and tradeoffs out loud?",
+        "",
+        "Typical scoring dimensions (these mirror the rubric used across this course):",
+        "",
+        "- **Clarifying questions** — did you pin down scope, scale, and constraints before drawing anything?",
+        "- **Baseline first** — did you start with a simple, correct design before optimizing?",
+        "- **Scaling** — caching, load balancing, horizontal scale, applied *where the numbers demand it*.",
+        "- **Consistency & tradeoffs** — do you know what you're giving up (CAP, staleness, complexity) and can you say why it's acceptable?",
+        "- **Resilience** — what breaks, what happens when it breaks, and what the fallback is.",
+        "- **Observability** — how you'd know it's working: SLIs, alerts, dashboards.",
+        "",
+        "Notice that *none* of these reward name-dropping Kafka. They reward showing your work. A candidate who builds a boring 3-tier app and then evolves it under stated pressure beats one who opens with a microservices diagram they can't defend."
+      ],
+      "diagramMermaid": null
+    },
+    {
+      "ordinal": 2,
+      "title": "The 5-step method",
+      "bodyMd": [
+        "Every question in this course — and in the real interview — yields to the same loop:",
+        "",
+        "1. **Clarify** — ask questions until you can state the requirements and the scale in numbers. Functional (\"what must it do?\") and non-functional (\"how fast, how big, how consistent?\").",
+        "2. **Baseline** — draw the simplest thing that works. Almost always a 3-tier design: client → API → service → database.",
+        "3. **Identify the bottleneck** — use your numbers from step 1. Read-heavy? The database read path saturates first. Write contention? Locking and consistency dominate.",
+        "4. **Evolve** — fix *that* bottleneck with the cheapest adequate tool (cache before shard, replica before rewrite), then re-ask \"what breaks next?\".",
+        "5. **Operate** — finish with failure modes, degraded paths, and the metrics that prove the system is healthy (SLIs/SLOs).",
+        "",
+        "The loop matters more than any single answer. Interviewers deliberately leave the prompt vague to see whether you impose this structure yourself or wait to be led."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  C[\"1. Clarify\"] --> B[\"2. Baseline\"]",
+        "  B --> I[\"3. Identify bottleneck\"]",
+        "  I --> E[\"4. Evolve\"]",
+        "  E --> O[\"5. Operate\"]",
+        "  E -. \"what breaks next?\" .-> I",
+        "  classDef step fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class C,B,I,E,O step;"
+      ]
+    },
+    {
+      "ordinal": 3,
+      "title": "The 3-tier baseline",
+      "bodyMd": [
+        "The baseline you should reach for by default:",
+        "",
+        "- **Client** — browser or mobile app. Talks HTTP/JSON to your API.",
+        "- **API / service tier** — stateless application servers. Stateless is the key word: any instance can serve any request, which is what makes horizontal scaling trivial later.",
+        "- **Database** — one relational database. Postgres until proven otherwise.",
+        "",
+        "Why start here even when you *know* it won't survive the stated scale?",
+        "",
+        "1. It is **correct** — you can reason about it end-to-end and define the API contract against it.",
+        "2. It gives every later decision a **cost anchor** — \"we add Redis because the read QPS exceeds what Postgres serves comfortably\", not \"we add Redis because caching is good\".",
+        "3. It shows the interviewer you optimize **in response to load, not by reflex** — the same discipline you'd apply on the job.",
+        "",
+        "State the API contract early (endpoints, request/response shapes). It forces precision and gives the rest of the interview a skeleton."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  U[\"Client\"] --> A[\"API tier (stateless)\"]",
+        "  A --> S[\"Service logic\"]",
+        "  S --> D[(\"Database\")]",
+        "  classDef node fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  class U,A,S,D node;"
+      ]
+    },
+    {
+      "ordinal": 4,
+      "title": "You drive the conversation",
+      "bodyMd": [
+        "The strongest signal you can send in the first five minutes: take the wheel.",
+        "",
+        "- **Ask, then decide.** \"Is this read-heavy or write-heavy? I'll assume 100:1 reads to writes unless you'd like a different profile\" — you asked, offered a default, and kept moving.",
+        "- **Define scale in numbers.** Users, requests/second, data size, growth. Rough powers of ten are fine; the point is that every later choice cites them.",
+        "- **Narrate transitions.** \"Baseline works; now let's find what breaks at 10k QPS\" tells the interviewer exactly where you are in the method.",
+        "- **Name tradeoffs unprompted.** Every improvement costs something — staleness, complexity, money. Saying the cost *before being asked* is the difference between a mid-level and a senior signal.",
+        "",
+        "A useful mental model: the interviewer is a colleague in a design review, not an examiner. Colleagues don't wait to be quizzed — they present, invite challenges, and adjust."
+      ],
+      "diagramMermaid": null
+    }
+  ],
+  "modelAnswerSteps": [
+    {
+      "ordinal": 1,
+      "title": "Clarify requirements and scale",
+      "narrationMd": [
+        "**Prompt: \"Design a URL shortener.\"** Don't draw yet — ask.",
+        "",
+        "- Functional: shorten a long URL, redirect on visit. Custom aliases? Expiry? Analytics? *Assume: no custom aliases v1, optional expiry, click counts are nice-to-have.*",
+        "- Scale: how many new URLs/day, how many redirects/day? *Assume: 1M new URLs/day (~12 writes/s), 100M redirects/day (~1,200 reads/s). Read:write is 100:1 — this is a read-heavy system, and that single fact will shape everything.*",
+        "- Constraints: shortened URLs should be hard to guess? Links live for years? *Assume yes to both — so storage grows forever and we can't recycle keys casually.*",
+        "",
+        "State your assumptions out loud and write the numbers where you can see them. Every decision from here cites them."
+      ],
+      "diagramMermaid": [
+        "flowchart TD",
+        "  R[\"Requirements\"]",
+        "  R --> F[\"Functional: shorten + redirect\"]",
+        "  R --> S[\"Scale: 12 writes/s, 1,200 reads/s (100:1 reads)\"]",
+        "  R --> C[\"Constraints: unguessable keys, long-lived links\"]",
+        "  classDef req fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class R,F,S,C req;"
+      ]
+    },
+    {
+      "ordinal": 2,
+      "title": "API contract first",
+      "narrationMd": [
+        "Before boxes and arrows, pin the contract — it keeps the rest of the design honest:",
+        "",
+        "```",
+        "POST /api/urls        { \"longUrl\": \"https://…\" }",
+        "  → 201 { \"shortKey\": \"aZ3x9Q\", \"shortUrl\": \"https://sho.rt/aZ3x9Q\" }",
+        "",
+        "GET /{shortKey}",
+        "  → 301/302 Location: https://…",
+        "```",
+        "",
+        "Two decisions worth narrating:",
+        "",
+        "- **301 vs 302**: 301 (permanent) lets browsers cache the redirect — great for latency and load, but you lose click analytics and can't change the destination. If analytics matter, use 302. Say the tradeoff; pick 302 for v1.",
+        "- **Key length**: base62 characters (a–z, A–Z, 0–9). 6 chars gives 62⁶ ≈ 57 billion combinations — decades of headroom at 1M/day."
+      ],
+      "diagramMermaid": [
+        "flowchart TD",
+        "  API[\"API contract\"]",
+        "  API --> P[\"POST /api/urls → 201 shortKey\"]",
+        "  API --> G[\"GET /shortKey → 302 redirect\"]",
+        "  API --> K[\"Keys: base62, 6 chars = 57B combos\"]",
+        "  classDef api fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class API,P,G,K api;"
+      ]
+    },
+    {
+      "ordinal": 3,
+      "title": "Baseline: 3-tier",
+      "narrationMd": [
+        "Now the simplest correct design:",
+        "",
+        "- Stateless **API servers** handle both endpoints.",
+        "- One **Postgres** table: `url(short_key PK, long_url, created_at, expires_at)`.",
+        "- Write path: generate key → insert row. Read path: `SELECT long_url WHERE short_key = ?` → 302.",
+        "",
+        "Sanity-check against the numbers: 12 writes/s is trivial. 1,200 reads/s on a primary-key lookup is *within* a well-tuned Postgres box's ability — the baseline genuinely works at launch scale. Saying that is a senior move: you've established that everything after this point is a response to growth, not decoration."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  U[\"Client\"] --> A[\"API (stateless)\"]",
+        "  A -->|\"INSERT (12/s)\"| D[(\"Postgres: url table\")]",
+        "  A -->|\"SELECT by PK (1,200/s)\"| D",
+        "  classDef node fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  class U,A,D node;"
+      ]
+    },
+    {
+      "ordinal": 4,
+      "title": "Evolve for reads: cache the hot path",
+      "narrationMd": [
+        "**What breaks first?** The read path — it's 100× the write volume and every redirect hits the database.",
+        "",
+        "Cheapest adequate fix: a **Redis cache**, cache-aside:",
+        "",
+        "1. Redirect request → check Redis for `short_key`.",
+        "2. Hit → 302 immediately (sub-millisecond).",
+        "3. Miss → read Postgres, populate Redis with a TTL, then 302.",
+        "",
+        "URL mappings are **immutable** (a key never changes its destination in v1), which makes this a dream cache: no invalidation problem, long TTLs, and a hit rate that climbs toward the popularity skew of the links. A small cache holds the hot minority of keys that serve the majority of traffic (Zipf distribution — worth naming).",
+        "",
+        "Tradeoff to state: cache adds a component and a failure mode; we accept it because it converts 1,200 DB reads/s into mostly memory lookups."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  U[\"Client\"] --> A[\"API (stateless)\"]",
+        "  A -->|\"1. GET key\"| R[(\"Redis cache\")]",
+        "  R -->|\"hit → 302\"| A",
+        "  A -->|\"2. on miss\"| D[(\"Postgres\")]",
+        "  A -->|\"INSERT\"| D",
+        "  classDef node fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  classDef cache fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class U,A,D node;",
+        "  class R cache;"
+      ]
+    },
+    {
+      "ordinal": 5,
+      "title": "Key generation without collisions",
+      "narrationMd": [
+        "The write path's interesting problem: generating unique, unguessable keys at 12/s without collisions.",
+        "",
+        "Options to compare out loud:",
+        "",
+        "- **Hash the URL** (MD5/SHA, take 6 chars): collisions need handling, same URL always maps to same key (may or may not be wanted).",
+        "- **Random + retry**: generate random base62, insert, retry on unique-constraint violation. Simple; retries are rare while the keyspace is sparse.",
+        "- **Counter + encode**: a monotonically increasing ID, base62-encoded. Zero collisions by construction, but sequential keys are guessable and the counter is a single point of contention — fixable by handing each API server a *block* of IDs (a key-range service).",
+        "",
+        "Pick **random + retry** for v1 (meets the unguessability constraint, no new component) and note the counter-with-blocks approach as the scale-up path. Showing two options and choosing by constraint scores better than knowing one \"right\" answer."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  U[\"Client\"] --> A[\"API (stateless)\"]",
+        "  A --> KG[\"Key generator: random base62 + retry on conflict\"]",
+        "  KG -->|\"INSERT … ON CONFLICT retry\"| D[(\"Postgres\")]",
+        "  A -->|\"reads\"| R[(\"Redis cache\")]",
+        "  R -. \"miss\" .-> D",
+        "  classDef node fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  classDef new fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class U,A,D,R node;",
+        "  class KG new;"
+      ]
+    },
+    {
+      "ordinal": 6,
+      "title": "Operate: scale-out, failure modes, SLIs",
+      "narrationMd": [
+        "Close the loop with operations — this is where many candidates simply stop, so doing it is differentiating.",
+        "",
+        "**Scale-out**: put a load balancer in front of N stateless API instances. Add a Postgres read replica if cache misses ever threaten the primary. Both are mechanical because the API tier was stateless from step 3.",
+        "",
+        "**Failure modes**:",
+        "- *Redis down* → fall through to Postgres. Latency degrades, correctness doesn't. Say the words \"degraded path\".",
+        "- *Postgres primary down* → writes fail, but cached redirects (the vast majority of traffic) keep working. Promote the replica.",
+        "",
+        "**SLIs to watch**: redirect P95 latency (< 50 ms), cache hit rate (> 95%), error rate on the write path, replication lag if a replica exists. Alert on the SLI, not on CPU.",
+        "",
+        "That's the full method — clarify, baseline, bottleneck, evolve, operate — on the gentlest possible problem. Lesson 2 runs the same loop on a much harder one."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  U[\"Client\"] --> LB[\"Load balancer\"]",
+        "  LB --> A1[\"API #1\"]",
+        "  LB --> A2[\"API #N\"]",
+        "  A1 --> R[(\"Redis cache\")]",
+        "  A2 --> R",
+        "  A1 --> D[(\"Postgres primary\")]",
+        "  A2 --> D",
+        "  D --> RR[(\"Read replica\")]",
+        "  R -. \"Redis down → direct DB (degraded)\" .-> D",
+        "  M[\"SLIs: P95 < 50ms, hit rate > 95%\"]",
+        "  classDef node fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  classDef new fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  classDef ops fill:#292524,stroke:#ef4444,color:#f8fafc;",
+        "  class U,A1,A2,R,D node;",
+        "  class LB,RR new;",
+        "  class M ops;"
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "ordinal": 1,
+      "kind": "DESIGN_PROMPT",
+      "promptMd": [
+        "**Design a URL shortener** — your turn, without looking back at the model answer.",
+        "",
+        "Write your answer the way you would speak it in the interview:",
+        "",
+        "1. The clarifying questions you would ask, and the assumptions you'll proceed with (with numbers).",
+        "2. The API contract.",
+        "3. Your baseline architecture and why it's sufficient at launch scale.",
+        "4. What breaks first as traffic grows, and how you evolve the design in response.",
+        "5. How you'd operate it: two failure modes with their degraded paths, and the SLIs you'd alert on.",
+        "",
+        "Aim for the answer you could deliver in ~15 minutes of interview time."
+      ],
+      "rubric": {
+        "dimensions": [
+          {"key": "clarifying_questions", "label": "Asked clarifying questions / defined scale in numbers", "weight": 20},
+          {"key": "baseline", "label": "Started with a simple working baseline (3-tier) and an API contract", "weight": 20},
+          {"key": "scaling", "label": "Identified the read-heavy bottleneck; applied caching / LB / replicas in response to numbers", "weight": 25},
+          {"key": "consistency", "label": "Key generation & tradeoffs (collisions, 301 vs 302, guessability)", "weight": 15},
+          {"key": "resilience", "label": "Failure modes and degraded paths (cache down, DB down)", "weight": 10},
+          {"key": "observability", "label": "SLIs/SLOs and what to alert on", "weight": 10}
+        ]
+      }
+    }
+  ]
+}

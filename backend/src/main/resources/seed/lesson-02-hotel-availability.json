@@ -1,0 +1,419 @@
+{
+  "module": "SYSTEM_DESIGN",
+  "slug": "hotel-availability-pricing",
+  "title": "Real-Time Hotel Availability & Pricing",
+  "ordinal": 2,
+  "difficulty": 3,
+  "summary": "The flagship lesson: serve accurate availability and prices for millions of hotels under heavy read load. Caching, event-driven invalidation, horizontal scale, sharding vs replicas, eventual consistency, and the failure modes that follow.",
+  "concepts": [
+    {
+      "ordinal": 1,
+      "title": "Why this problem is hard",
+      "bodyMd": [
+        "\"Show the price and availability of a hotel room, right now, to anyone who asks\" sounds simple. At a travel-platform scale it combines three tensions:",
+        "",
+        "- **Extreme read skew.** Millions of people *browse* for every one who *books*. Search results, detail pages, and price widgets hammer the read path; actual inventory changes (bookings, cancellations, price updates) are comparatively rare.",
+        "- **Data that changes underneath you.** Unlike Lesson 1's immutable URLs, a room's availability changes with every booking, and prices move with demand, promotions, and supplier feeds. Whatever you cache can go stale — and here staleness has a *business* meaning: showing a bookable room that's gone, or a price you won't honor.",
+        "- **A hard consistency floor at booking time.** You may tolerate a slightly stale search result, but the final \"book now\" step must check the truth. Recognizing that different steps of the funnel have different consistency needs is the key insight of the whole lesson.",
+        "",
+        "The interview version of this problem is Booking.com-shaped: assume ~2M properties, peak search traffic in the tens of thousands of requests/second, inventory updates in the hundreds per second."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  B[\"Browsers & apps: 50k reads/s\"] --> P[\"Availability & pricing reads\"]",
+        "  S[\"Bookings, cancellations, price feeds: ~500 writes/s\"] --> I[\"Inventory updates\"]",
+        "  P -. \"tolerates seconds of staleness\" .-> T[\"Truth: inventory DB\"]",
+        "  I --> T",
+        "  BK[\"Book now (checkout)\"] -->|\"must read fresh\"| T",
+        "  classDef read fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  classDef write fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  class B,P read;",
+        "  class S,I,T,BK write;"
+      ]
+    },
+    {
+      "ordinal": 2,
+      "title": "Caching strategies and the invalidation problem",
+      "bodyMd": [
+        "The read skew makes caching mandatory. The interesting question is never \"should we cache?\" — it's \"**how do cached entries stop being wrong?**\"",
+        "",
+        "- **TTL (time-to-live).** Entries expire after N seconds. Simple, self-healing, but you're choosing a staleness budget: a 60s TTL means up to 60s of showing a room that was just booked. Short TTLs shift load back to the database.",
+        "- **Event-driven invalidation.** When inventory actually changes, publish an event; a consumer evicts or updates the affected cache keys. Staleness now tracks *real changes* (typically sub-second) instead of a timer — at the cost of new moving parts: a message broker, a consumer service, and the question of what happens when an event is lost.",
+        "- **In practice: both.** Event-driven invalidation as the primary mechanism, plus a generous TTL (minutes) as a safety net for missed events. This layered answer is the one to give.",
+        "",
+        "Also name the **cache stampede** problem: when a hot key expires (or is evicted), thousands of concurrent misses can hit the database at once. Mitigations: per-key request coalescing (only one miss goes through), soft TTLs with background refresh, or jittered expiry."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  W[\"Inventory change\"] --> MB[\"Message broker\"]",
+        "  MB --> INV[\"Invalidator service\"]",
+        "  INV -->|\"evict key\"| C[(\"Cache\")]",
+        "  C -. \"safety-net TTL\" .-> C",
+        "  RD[\"Read path\"] --> C",
+        "  C -->|\"miss\"| DB[(\"Inventory DB\")]",
+        "  classDef node fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  classDef hot fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class W,RD,DB node;",
+        "  class MB,INV,C hot;"
+      ]
+    },
+    {
+      "ordinal": 3,
+      "title": "Scaling the service tier",
+      "bodyMd": [
+        "With the cache absorbing most reads, the service tier scales by multiplication:",
+        "",
+        "- **Stateless services behind a load balancer.** Because no instance holds session or inventory state, adding capacity is \"run more copies\". The LB spreads traffic (round-robin or least-connections) and health-checks instances out of rotation.",
+        "- **Kubernetes as the mechanism.** Say it as mechanism, not magic: containers make instances identical, K8s schedules them, a HorizontalPodAutoscaler adds pods when CPU or request latency crosses a threshold, and the LB/service mesh routes around failed pods. Autoscaling handles the daily traffic curve and regional spikes (a flight-sale Tuesday) without capacity planning meetings.",
+        "- **Separate read and write deployments.** Availability *queries* and inventory *updates* have different scaling profiles and different blast radii; running them as separate services means a search-traffic spike can't starve the booking path.",
+        "",
+        "The senior signal here is restraint: the service tier is the *easy* part precisely because you kept it stateless. The hard state problems live in the cache and the database — which is where the interview goes next."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  U[\"Clients\"] --> LB[\"Load balancer\"]",
+        "  subgraph K8S [\"Kubernetes cluster\"]",
+        "    A1[\"availability-svc pod\"]",
+        "    A2[\"availability-svc pod\"]",
+        "    A3[\"availability-svc pod (autoscaled)\"]",
+        "    W1[\"inventory-svc pod\"]",
+        "  end",
+        "  LB --> A1",
+        "  LB --> A2",
+        "  LB --> A3",
+        "  LB --> W1",
+        "  classDef node fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  classDef hot fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class U,LB node;",
+        "  class A1,A2,A3,W1 hot;"
+      ]
+    },
+    {
+      "ordinal": 4,
+      "title": "When the database is the bottleneck: shard, replicate, or denormalize",
+      "bodyMd": [
+        "Eventually cache misses plus writes exceed one database's capacity. Three tools, different problems:",
+        "",
+        "- **Read replicas.** Copies of the primary serving reads. Cheap to add, no application-level routing logic beyond read/write split. Two costs: replication lag (a replica read may be seconds behind — another staleness source to name) and no help for *write* throughput.",
+        "- **Sharding.** Partition data across databases — here, naturally **by hotel ID**: every query for a hotel touches exactly one shard, and both read and write capacity now scale with shard count. The caveat the interviewer is waiting for: **hotspots**. Hash-sharding spreads hotels evenly, but demand isn't even — every hotel in Paris lights up during the Olympics, and those keys live on a few shards. Mitigations: shard by hash (not geography), oversize hot shards, and let the cache absorb the skew (hot hotels are exactly the ones that stay cached).",
+        "- **Denormalized read stores.** Precompute the search-shaped view (e.g. \"available hotels in city X on dates Y at price Z\") into a store built for that query, updated from the same event stream that drives cache invalidation. This is CQRS in plain clothes: the write model stays normalized and correct; the read model is shaped like the question.",
+        "",
+        "Order matters: replicas first (cheapest), sharding when writes or working-set size demand it, denormalized stores when the *query shape* (search) stops fitting the relational model."
+      ],
+      "diagramMermaid": [
+        "flowchart TD",
+        "  Q[\"DB overloaded — which pressure?\"]",
+        "  Q -->|\"read volume\"| R[\"Read replicas (lag caveat)\"]",
+        "  Q -->|\"write volume / data size\"| S[\"Shard by hotel ID (hotspot caveat)\"]",
+        "  Q -->|\"query shape: search\"| D[\"Denormalized read store (CQRS)\"]",
+        "  classDef node fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class Q,R,S,D node;"
+      ]
+    },
+    {
+      "ordinal": 5,
+      "title": "Operating it: SLIs, failure modes, degraded paths",
+      "bodyMd": [
+        "A design at this scale is judged by how it behaves when parts of it are broken — and by whether you'd *know*.",
+        "",
+        "**SLIs worth committing to (SLOs in parentheses):**",
+        "- Availability-read P95 latency (< 100 ms) — the user-facing number.",
+        "- Cache hit rate (> 95%) — the load-bearing number; a falling hit rate predicts a latency incident before it happens.",
+        "- **Invalidation lag** (< 2 s from inventory change to cache eviction) — the freshness number; unique to event-driven designs and impressive to name.",
+        "- Booking-path error rate (< 0.1%) — the money number.",
+        "",
+        "**Failure modes to walk through unprompted:**",
+        "- *Cache cluster down* → all reads hit the database, which cannot serve 50k/s. Degraded path: serve from the denormalized store, shed non-critical traffic (price widgets before search before checkout), rate-limit at the LB. The system gets slower and staler, but checkout keeps working.",
+        "- *Lost invalidation event* → a cache entry stays wrong until its safety-net TTL. Prevention: a durable broker (acks, replication, replay). Detection: monitor invalidation lag; if events stop flowing while bookings continue, alert.",
+        "- *Replica lag spike* → reads served from replicas go staler; either tolerate (search) or route to primary (checkout).",
+        "",
+        "Close with the funnel rule: **staleness tolerance shrinks as intent rises**. Browse can be minutes old, search seconds, checkout must be true. That one sentence organizes the entire design."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  SLI[\"SLIs\"]",
+        "  SLI --> L[\"read P95 < 100ms\"]",
+        "  SLI --> H[\"cache hit rate > 95%\"]",
+        "  SLI --> IL[\"invalidation lag < 2s\"]",
+        "  SLI --> E[\"booking errors < 0.1%\"]",
+        "  classDef sli fill:#292524,stroke:#ef4444,color:#f8fafc;",
+        "  class SLI,L,H,IL,E sli;"
+      ]
+    }
+  ],
+  "modelAnswerSteps": [
+    {
+      "ordinal": 1,
+      "title": "Ask clarifying questions",
+      "narrationMd": [
+        "**Prompt: \"Design real-time hotel availability and pricing.\"** Resist the urge to draw. First, scope it:",
+        "",
+        "- \"Are we serving availability/pricing *reads*, or also the booking flow?\" — *Reads are the core; booking is the consistency anchor at the end.*",
+        "- \"How many properties and how much traffic?\" — *Assume 2M properties, 50k availability reads/s at peak, ~500 inventory updates/s.*",
+        "- \"How fresh must a displayed price be?\" — *The key question of the whole interview. Assume: browse/search may be seconds stale; the final booking step must be exact.*",
+        "- \"One region or global?\" — *Global users, but assume one region for the core design; mention geo-distribution as an extension.*",
+        "",
+        "Write the numbers down. 100:1 read skew, freshness tiers by funnel stage — the entire design falls out of these two facts."
+      ],
+      "diagramMermaid": [
+        "flowchart TD",
+        "  R[\"Requirements\"]",
+        "  R --> F[\"Reads: availability + price by hotel/dates\"]",
+        "  R --> S[\"Scale: 2M hotels, 50k reads/s, 500 writes/s\"]",
+        "  R --> C1[\"Freshness: browse ~seconds OK, checkout exact\"]",
+        "  R --> C2[\"Global users, single-region core v1\"]",
+        "  classDef req fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class R,F,S,C1,C2 req;"
+      ]
+    },
+    {
+      "ordinal": 2,
+      "title": "Baseline: 3-tier",
+      "narrationMd": [
+        "Start boring and say why: a correct baseline gives every later component a justification.",
+        "",
+        "- Stateless **availability service** exposing `GET /hotels/{id}/availability?checkin=…&checkout=…` and a search endpoint.",
+        "- **Inventory service** consuming bookings, cancellations, and supplier price feeds.",
+        "- One relational **inventory database**: `hotel`, `room_type`, `inventory(hotel_id, room_type, date, available_count, price)`.",
+        "",
+        "Sanity-check the numbers immediately: 500 writes/s is fine for Postgres. 50k reads/s of multi-row availability queries is **not** — a per-date inventory scan across a date range is far too expensive to run 50,000 times a second. Unlike Lesson 1, this baseline visibly fails at the stated scale, and *saying so precisely* is the point of drawing it: the read path is the bottleneck, and we fix exactly that next."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  U[\"Clients\"] --> A[\"Availability service (stateless)\"]",
+        "  SUP[\"Bookings / supplier feeds\"] --> W[\"Inventory service\"]",
+        "  A -->|\"50k reads/s — TOO HOT\"| D[(\"Inventory DB\")]",
+        "  W -->|\"500 writes/s — fine\"| D",
+        "  classDef node fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  classDef alert fill:#292524,stroke:#ef4444,color:#f8fafc;",
+        "  class U,A,W,SUP node;",
+        "  class D alert;"
+      ]
+    },
+    {
+      "ordinal": 3,
+      "title": "Add a Redis cache on the read path",
+      "narrationMd": [
+        "Fix the read bottleneck with the cheapest adequate tool: **cache-aside Redis** in front of the database.",
+        "",
+        "- Key design matters — say it: `avail:{hotel_id}:{date}` holding that day's availability and price per room type. Range queries assemble from per-day keys, so a booking for March 3–5 only invalidates three keys, not every range containing them.",
+        "- Read path: mget the date keys → hit: respond in ~1 ms → miss: query DB, populate with TTL, respond.",
+        "- With hotel popularity heavily skewed, a modest cluster achieves a >95% hit rate: 50k reads/s becomes <2.5k DB reads/s. The math is worth saying out loud.",
+        "",
+        "Now the tradeoff you must volunteer: **the cache can lie**. A booking that just consumed the last room isn't reflected until the entry expires. With plain TTL you'd be choosing a staleness budget blindly — which sets up the next step."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  U[\"Clients\"] --> A[\"Availability service\"]",
+        "  A -->|\"1. mget avail:hotel:date\"| R[(\"Redis: avail keys\")]",
+        "  R -->|\"hit ~95%\"| A",
+        "  A -->|\"2. miss → query + fill\"| D[(\"Inventory DB\")]",
+        "  SUP[\"Bookings / feeds\"] --> W[\"Inventory service\"] --> D",
+        "  R -. \"stale until TTL — problem\" .-> R",
+        "  classDef node fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  classDef hot fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class U,A,W,D,SUP node;",
+        "  class R hot;"
+      ]
+    },
+    {
+      "ordinal": 4,
+      "title": "Event-driven cache invalidation",
+      "narrationMd": [
+        "Make staleness track *reality* instead of a timer:",
+        "",
+        "1. Every inventory change (booking, cancellation, price update) is committed to the DB **and published** as an event — `{hotel_id, room_type, dates, change}` — to a message broker (Kafka-class: durable, replayable).",
+        "2. An **invalidator service** consumes the stream and evicts (or directly updates) the affected `avail:{hotel_id}:{date}` keys.",
+        "3. Keep a **long safety-net TTL** (say 10 minutes) so any missed event self-heals.",
+        "",
+        "Staleness drops from \"whatever the TTL was\" to broker + consumer latency — typically well under a second.",
+        "",
+        "Name the classic subtlety: *publish after commit*. If you publish before the transaction commits (or the commit fails after publishing), you've invalidated for a change that never happened — annoying but safe. The dangerous order is committing and then crashing before publish: the cache stays wrong until TTL. The clean fix is the **transactional outbox** pattern — write the event into the DB in the same transaction, and a relay publishes it. Naming outbox here is a strong senior signal."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  U[\"Clients\"] --> A[\"Availability service\"]",
+        "  A --> R[(\"Redis: avail keys\")]",
+        "  A -. \"miss\" .-> D[(\"Inventory DB\")]",
+        "  SUP[\"Bookings / feeds\"] --> W[\"Inventory service\"]",
+        "  W -->|\"commit + outbox\"| D",
+        "  D -->|\"outbox relay\"| MB[\"Message broker (durable)\"]",
+        "  MB --> INV[\"Invalidator service\"]",
+        "  INV -->|\"evict avail:hotel:date\"| R",
+        "  classDef node fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  classDef hot fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class U,A,D,W,SUP node;",
+        "  class R,MB,INV hot;"
+      ]
+    },
+    {
+      "ordinal": 5,
+      "title": "Load balancing and horizontal scale on Kubernetes",
+      "narrationMd": [
+        "Scale the compute tier to meet the traffic you've now made cache-shaped:",
+        "",
+        "- **Load balancer** in front of the availability service; instances are stateless so any pod serves any request.",
+        "- **Kubernetes** runs the services as deployments with autoscaling: pod count follows request rate/latency, absorbing the daily curve and event spikes without manual capacity work.",
+        "- Deploy availability (read), inventory (write), and invalidator (async) as **separate deployments** — independent scaling profiles, independent blast radii. A search spike scales the read pods; the booking path is untouched.",
+        "",
+        "This step is deliberately quick in the interview: because every service is stateless, scaling compute is mechanical. Spend your narration budget noting *that* — \"the hard problems in this design are state problems; compute multiplies for free\" — and move to where state still hurts: the database."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  U[\"Clients\"] --> LB[\"Load balancer\"]",
+        "  subgraph K8S [\"Kubernetes (autoscaled)\"]",
+        "    A1[\"availability pod x N\"]",
+        "    W1[\"inventory pod x M\"]",
+        "    I1[\"invalidator pod x K\"]",
+        "  end",
+        "  LB --> A1",
+        "  SUP[\"Bookings / feeds\"] --> W1",
+        "  A1 --> R[(\"Redis\")]",
+        "  A1 -. \"miss\" .-> D[(\"Inventory DB\")]",
+        "  W1 --> D",
+        "  D --> MB[\"Broker\"] --> I1 --> R",
+        "  classDef node fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  classDef hot fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class U,SUP,R,D,MB node;",
+        "  class LB,A1,W1,I1 hot;"
+      ]
+    },
+    {
+      "ordinal": 6,
+      "title": "The database bottleneck: shard vs replicate",
+      "narrationMd": [
+        "Even at a 95% hit rate, growth eventually overwhelms one database: 2.5k misses/s today doubles with traffic, the working set outgrows RAM, and writes rise with bookings. Present the options as a decision, not a list:",
+        "",
+        "- **Read replicas** first — they're cheap and directly absorb the misses. Caveat to volunteer: replication lag adds another staleness source; acceptable for search, not for checkout, so checkout reads pin to the primary.",
+        "- **Shard by hotel ID** when write volume or data size demands it. Every availability query targets one hotel, so hash(hotel_id) routing is clean, and capacity scales linearly. The caveat the interviewer is fishing for: **hotspots** — Paris during the Olympics concentrates load on a few shards. Answer: hash-distribution (not geographic), the cache absorbing hot hotels (they're the most-cached keys by definition), and headroom on shard sizing.",
+        "- **Denormalized search store** as the third lever: search (\"available hotels in Paris, March 3–5, under €200\") is a different query shape than point lookups. Feed a search-optimized store (Elasticsearch-class) from the same event stream. The write model stays normalized truth; the read model matches the question.",
+        "",
+        "Sequence stated out loud: replicas → sharding → CQRS, each triggered by a named pressure, not by fashion."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  A[\"Availability pods\"] --> R[(\"Redis\")]",
+        "  A -. \"miss\" .-> RR[(\"Read replicas\")]",
+        "  CK[\"Checkout\"] -->|\"fresh reads\"| S1",
+        "  subgraph SHARDS [\"Inventory DB — sharded by hash(hotel_id)\"]",
+        "    S1[(\"Shard 1\")]",
+        "    S2[(\"Shard 2\")]",
+        "    S3[(\"Shard N\")]",
+        "  end",
+        "  W[\"Inventory pods\"] --> S1",
+        "  W --> S2",
+        "  W --> S3",
+        "  S1 --> RR",
+        "  S2 --> RR",
+        "  MB[\"Broker\"] --> ES[(\"Search store (denormalized)\")]",
+        "  classDef node fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  classDef hot fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class A,R,W,CK,MB node;",
+        "  class S1,S2,S3,RR,ES hot;"
+      ]
+    },
+    {
+      "ordinal": 7,
+      "title": "Name the consistency tradeoff, define the SLIs",
+      "narrationMd": [
+        "Step back and say what you've built — this narration is worth as much as the diagram:",
+        "",
+        "\"The read path is **eventually consistent** by design: cache, replicas, and the search store each add bounded staleness, and that's the price of serving 50k reads/s. The design keeps one strongly consistent path — checkout reads the primary/shard directly — so the funnel rule holds: **staleness tolerance shrinks as intent rises**. Browse may be seconds old; the booking check is true.\"",
+        "",
+        "In CAP terms: for read traffic we choose availability; the booking write path chooses consistency. One system, two deliberate positions.",
+        "",
+        "Then make it operable — commit to numbers:",
+        "- Availability-read **P95 < 100 ms** (user-facing).",
+        "- **Cache hit rate > 95%** (load-bearing — a falling hit rate is the early-warning siren).",
+        "- **Invalidation lag < 2 s** end-to-end (freshness — measure by timestamping events and evictions).",
+        "- Booking-path error rate **< 0.1%** (the money number).",
+        "",
+        "Alert on SLIs, not on CPU: pods restarting is noise; P95 breaching 100 ms is an incident."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  subgraph EC [\"Eventually consistent read path\"]",
+        "    R[(\"Redis\")]",
+        "    RR[(\"Replicas\")]",
+        "    ES[(\"Search store\")]",
+        "  end",
+        "  subgraph SC [\"Strongly consistent path\"]",
+        "    P[(\"Primary shards\")]",
+        "  end",
+        "  BR[\"Browse / search\"] --> EC",
+        "  CK[\"Checkout\"] --> SC",
+        "  SLI[\"SLIs: P95 < 100ms | hit rate > 95% | invalidation lag < 2s | booking errors < 0.1%\"]",
+        "  classDef ec fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  classDef sc fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  classDef sli fill:#292524,stroke:#ef4444,color:#f8fafc;",
+        "  class R,RR,ES,BR ec;",
+        "  class P,CK sc;",
+        "  class SLI sli;"
+      ]
+    },
+    {
+      "ordinal": 8,
+      "title": "Failure modes and degraded paths",
+      "narrationMd": [
+        "Finish by breaking your own design — unprompted:",
+        "",
+        "- **Redis cluster down.** 50k reads/s land on databases sized for 2.5k. Degraded path: serve search from the denormalized store, shed low-value traffic first (price widgets → search → never checkout), rate-limit at the LB, and let replicas take what they can. Users see slower, staler results; bookings still work. The phrase to say: *\"degrade the experience, protect the transaction.\"*",
+        "- **Lost invalidation event.** A cache entry stays wrong until its safety-net TTL. Prevention: durable broker with acks and replay, transactional outbox on the publish side. Detection: **monitor invalidation lag** — if bookings are flowing but evictions aren't, page someone. This pairing of prevention *and* detection is what \"handles failure\" means.",
+        "- **Invalidator consumer crash.** Events queue in the durable broker; on restart the consumer replays from its last offset and the cache catches up. Staleness spikes then heals — say how you'd see it (lag metric) and why data isn't lost (broker retention).",
+        "- **A shard down.** Only hotels on that shard are affected — cached entries still serve their reads (another quiet benefit of the cache). Bookings for those hotels fail fast with a clear error while a replica is promoted.",
+        "",
+        "Every failure has the same anatomy: blast radius, degraded path, detection signal, recovery. Close the interview by observing that the design never has a single component whose loss stops bookings — that's the sentence they'll write down."
+      ],
+      "diagramMermaid": [
+        "flowchart LR",
+        "  U[\"Clients\"] --> LB[\"LB + rate limiting\"]",
+        "  LB --> A[\"Availability pods\"]",
+        "  A -->|\"X down\"| R[(\"Redis\")]",
+        "  A -->|\"degraded: direct reads\"| RR[(\"Replicas / search store\")]",
+        "  W[\"Inventory pods\"] --> P[(\"Primary shards\")]",
+        "  P --> MB[\"Durable broker (replay)\"]",
+        "  MB -->|\"consumer replays on restart\"| INV[\"Invalidator\"]",
+        "  INV -.-> R",
+        "  CK[\"Checkout\"] -->|\"protected path\"| P",
+        "  classDef node fill:#1e293b,stroke:#64748b,color:#f8fafc;",
+        "  classDef fail fill:#292524,stroke:#ef4444,color:#f8fafc;",
+        "  classDef safe fill:#1e293b,stroke:#f59e0b,color:#f8fafc;",
+        "  class U,LB,A,W,INV node;",
+        "  class R fail;",
+        "  class RR,MB,P,CK safe;"
+      ]
+    }
+  ],
+  "exercises": [
+    {
+      "ordinal": 1,
+      "kind": "DESIGN_PROMPT",
+      "promptMd": [
+        "**Design the real-time hotel availability & pricing system yourself** — from a blank page, as you would in the 45-minute design portion of the interview.",
+        "",
+        "Your written answer should cover, in interview order:",
+        "",
+        "1. Clarifying questions and the numeric assumptions you proceed with (traffic, properties, freshness requirements per funnel stage).",
+        "2. A baseline architecture and a precise statement of where it breaks at the stated scale.",
+        "3. The caching layer: key design, hit-rate reasoning, and how entries stop being wrong (TTL vs event-driven invalidation — and why you'd layer both).",
+        "4. Horizontal scaling of the service tier.",
+        "5. The database evolution: replicas vs sharding by hotel ID (including the hotspot caveat) vs a denormalized search store — and the order you'd apply them.",
+        "6. The consistency story: where the design is eventually consistent, where it must be strong, and the CAP position for each.",
+        "7. Failure modes: at minimum, Redis down and a lost invalidation event — with degraded path, detection signal, and recovery for each.",
+        "8. The SLIs/SLOs you'd put on a dashboard and alert on.",
+        "",
+        "Write it as you would say it. Bullet points are fine; reasoning and tradeoffs are what's scored."
+      ],
+      "rubric": {
+        "dimensions": [
+          {"key": "clarifying_questions", "label": "Asked clarifying questions / defined scale", "weight": 15},
+          {"key": "baseline", "label": "Started with a simple working baseline (3-tier)", "weight": 15},
+          {"key": "scaling", "label": "Addressed scale: caching, LB, horizontal scaling", "weight": 20},
+          {"key": "consistency", "label": "Data consistency & tradeoffs (CAP, eventual consistency)", "weight": 20},
+          {"key": "resilience", "label": "Failure modes, fallbacks, durability", "weight": 15},
+          {"key": "observability", "label": "SLIs/SLOs, monitoring, alerting", "weight": 15}
+        ]
+      }
+    }
+  ]
+}
