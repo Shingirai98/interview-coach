@@ -1,0 +1,80 @@
+# Progress
+
+Tracking against the milestones in [interview-coach-spec.md](../interview-coach-spec.md) §12.
+Interview date: **Wednesday, July 15, 2026** — Lessons 1–3 and the AI feedback loop are the
+pre-interview priority.
+
+## ✅ M1 — Scaffold, schema, Lessons 1–2, Mermaid stepper (DONE, 2026-07-10)
+
+**Backend**
+- [x] Gradle (Kotlin DSL) + Spring Boot 3.3.5 + Java 21 project
+- [x] Flyway `V1__init.sql` — full §5 schema including M2/M3 tables (attempt, coach_feedback, coach_session, coach_message)
+- [x] REST API (§7 subset): `GET /api/modules`, `GET /api/lessons?module=`, `GET /api/lessons/{slug}`, `GET/PUT /api/progress`
+- [x] Conventions: record DTOs, Bean Validation, RFC-7807 problem+json via `@ControllerAdvice`, ETag caching (`ShallowEtagHeaderFilter`, verified 304)
+- [x] Idempotent JSON seed importer with rubric validation (weights must sum to 100)
+- [x] M2 hooks: `coach.model-id` property (default `claude-sonnet-5`), `ANTHROPIC_API_KEY` from env, token caps in config
+- [x] Single-user model (first `app_user` row, created by seeder)
+
+**Content**
+- [x] Lesson 1 *Foundations* — 4 concepts, 6-step model answer (URL shortener), 1 exercise + rubric
+- [x] Lesson 2 *Real-Time Hotel Availability & Pricing* — 5 concepts, 8-step model answer (full §10 arc: clarify → baseline → Redis → event-driven invalidation → K8s → shard-vs-replica → consistency/SLIs → failure modes), 1 exercise with the §6 rubric
+
+**Frontend**
+- [x] Next.js 15 + TS + Tailwind v4 (`@theme` in CSS, no tailwind.config.js), dark theme, amber accent, mono technical labels
+- [x] Dashboard: module cards + progress rings, "continue where you left off", recent activity
+- [x] Lesson list with difficulty/status badges
+- [x] Lesson page: Learn / Model Answer / Practice tabs
+- [x] **Mermaid stepper**: prev/next, clickable dots, ← → keys, pan/zoom (react-zoom-pan-pinch), narration beside diagram
+- [x] Practice tab: prompt + rubric weights + textarea (submit disabled until M2)
+- [x] Progress: auto-IN_PROGRESS on open, mark-complete toggle
+
+**Tests & infra**
+- [x] Unit: rubric/seed parsing, LessonService (JUnit 5 + Mockito) — green
+- [x] Integration: 7 Testcontainers API tests (list/detail/ETag 304/404 problem+json/progress/seed idempotency) — green
+- [x] Frontend: 7 Vitest tests (progress utils) — green
+- [x] Playwright: 4 smoke tests incl. the definition-of-done click-through — green
+- [x] Docker Compose (postgres/backend/frontend) + Dockerfiles, Makefile (`dev/test/seed/reset-db/…`), `.env.example`
+
+**Known gaps / notes**
+- `docker-compose up --build` images are written but not built/verified locally (only `make dev` path verified)
+- Practice submit button is a stub (by design — M2)
+- Coach nav item is a disabled placeholder (M3)
+
+## 🔜 M2 — Attempts + AI feedback (NEXT)
+
+- [ ] **Verify Anthropic Java SDK details against https://docs.claude.com/en/api/overview before coding** (SDK artifact name, client class, current model IDs — do not trust memory)
+- [ ] `POST /api/exercises/{id}/attempts` — persist answer text
+- [ ] `POST /api/attempts/{id}/feedback` — build prompt (lesson context + exercise + rubric + answer), request JSON-only output, strip fences defensively
+- [ ] JSON-schema validation of model output; retry once with corrective message; fallback to raw text + score 0 + flag (§6.1)
+- [ ] `GET /api/attempts/{id}` — attempt + feedback
+- [ ] Update `progress_snapshot.best_score` from feedback scores
+- [ ] Feedback UI: per-dimension horizontal score bars, strengths/gaps, "one thing to fix first" highlighted; enable the submit button
+- [ ] Timeout 60s, 1 retry on 5xx/429 with backoff, `max_tokens` caps from `coach.*` config, never log prompts/keys
+- [ ] Tests: prompt-builder unit tests, mocked Anthropic client, JSON-schema contract test, one opt-in live test behind env flag (§11)
+
+## 🔜 M3 — Coach chat, dashboard polish, Lessons 3–6
+
+- [ ] `POST /api/coach/sessions`, `POST …/messages` (SSE streaming via `SseEmitter`), `GET …/{id}` transcript
+- [ ] Coach persona system prompt as versioned resource file (§6.2), lesson-context injection, history truncation (~20 msgs + summary)
+- [ ] `/coach` chat UI: EventSource streaming, token-by-token render, no layout shift, lesson-context selector
+- [ ] Lessons 3–6 content (Search at Scale, Booking Flow & Consistency, Resilience & Operations, Capacity Estimation)
+- [ ] Polish pass + remaining §11 tests
+
+## 🗓 M4+ — Post-interview (Phases 2–3)
+
+- [ ] Coding drills: `Exercise.kind = CODE`, execution strategy decision (sandboxed JVM vs judge0 vs AI-review-only), AI code review rubric
+- [ ] Timed mock-interview mode (40 min coding + 45 min design), countdown UI, post-session scored report
+- [ ] Behavioral bank (STAR method), AI interviewer role-play
+
+## 💡 Ideas / future improvements (not committed)
+
+- Diagram "diff highlighting": color the nodes added at each stepper step so the evolution pops visually
+- Spaced-repetition review queue over completed lessons
+- Export a lesson's model answer as a printable one-pager / cheat sheet for pre-interview review
+- Answer timer in Practice tab (simulate the 45-minute pressure), plus word-count hint
+- Keyboard shortcut map (`?` overlay); `j/k` for lesson navigation
+- Local attempt history diffing: show how your answer improved between attempts
+- Voice-input for practice answers (interviews are spoken, not typed)
+- Seed content linting in CI (rubric weights, Mermaid parse check) — mermaid-cli could validate diagrams at build time
+- CI pipeline (Azure DevOps self-hosted Mac agent per §11): build, unit tests, docker build; integration tests nightly
+- Auth + multi-user (post-v1; schema already has `app_user`)

@@ -1,0 +1,37 @@
+spring:
+  application:
+    name: interview-coach
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/interview_coach}
+    username: ${DB_USER:coach}
+    password: ${DB_PASSWORD:coach}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+  mvc:
+    problemdetails:
+      enabled: true
+
+server:
+  port: 8080
+
+app:
+  seed:
+    enabled: ${SEED_ENABLED:true}
+
+coach:
+  # Verify current model IDs against https://docs.claude.com/en/api/overview
+  # before building M2. Config property so it can be swapped without redeploy.
+  model-id: ${COACH_MODEL_ID:claude-sonnet-5}
+  api-key: ${ANTHROPIC_API_KEY:}
+  max-feedback-tokens: 2000
+  max-chat-tokens: 1000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
